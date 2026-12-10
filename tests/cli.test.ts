@@ -3,9 +3,10 @@ import { appendFile, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { encodeFrame } from '../src/capture/frame.js';
+import { encodeFrame, encodeOpinionFrame } from '../src/capture/frame.js';
 import { atomicNewFile, readJournal } from '../src/io/files.js';
-import { catalog, cli, draft, fullReview, hasCode, numbered, openEvent, sourcePack } from './support.js';
+import { capture, catalog, cli, draft, fullReview, hasCode, numbered, openEvent, sourcePack } from './support.js';
+import { numberedOpinions, opinionBody, opinionOpen } from './support.js';
 
 async function fixtures(dir: string) {
   const sources = join(dir,'sources.json');
@@ -85,4 +86,40 @@ test('invalid input arguments and a damaged event file do not leave captures', a
   assert.equal(cli(['compare',f.raw,f.sources,'--before','1'],2).code,'usage');
   assert.equal(cli(['inspect',f.raw,f.sources,'--chunk','1','--chunk','2'],2).code,'usage');
   await assert.rejects(readJournal(f.list,catalog(),{chunkSize:1,prefix:1_000_000}),hasCode('input-prefix'));
+});
+
+test('dual-record CLI reconciles in either arrival order and pins both ranges', async t => {
+  const dir = await mkdtemp(join(tmpdir(),'review-dual-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const sources = join(dir,'sources.json');
+  const captureFile = join(dir,'capture.rvw');
+  const opinionEvents = join(dir,'opinions.jsonl');
+  const opinionFile = join(dir,'opinions.rvw');
+  const packet = join(dir,'packet.json');
+  await writeFile(sources,JSON.stringify(sourcePack));
+  const captureLog = [openEvent(),...draft()];
+  const opinionLog = [opinionOpen(),...opinionBody()];
+  await writeFile(captureFile,capture(numbered(captureLog)));
+  await writeFile(opinionEvents,numberedOpinions(opinionLog).map(row=>JSON.stringify(row)).join('\n')+'\n');
+  const encoded = cli(['encode-opinions',opinionEvents,opinionFile]);
+  assert.equal(encoded.frames,opinionLog.length);
+  const reconciled = cli(['reconcile',captureFile,sources,opinionFile,'--chunk','3']);
+  assert.deepEqual((reconciled.summary as {valid:number}).valid,3);
+  const inspected = cli(['inspect',captureFile,sources,'--opinions',opinionFile,'--chunk','1']);
+  const drafts = inspected.drafts as {readiness:{ready:boolean}}[];
+  assert.equal(drafts[0]!.readiness.ready,true);
+  const found = cli(['locate',captureFile,sources,'--revision','1','--clause','1','--opinions',opinionFile]);
+  assert.equal((found.opinions as unknown[]).length,1);
+  const issued = cli(['issue',captureFile,sources,packet,'--opinions',opinionFile,'--revision','1']);
+  assert.equal(issued.revision,1);
+  const saved = JSON.parse(await readFile(packet,'utf8')) as {capture:{bytes:number};opinion:{bytes:number}};
+  assert.equal(saved.capture.bytes,(await readFile(captureFile)).length);
+  assert.equal(saved.opinion.bytes,(await readFile(opinionFile)).length);
+  const moreCapture = encodeFrame({seq:captureLog.length+1,type:'close',reason:'采集收班'});
+  const moreOpinion = encodeOpinionFrame({seq:opinionLog.length+1,type:'close',reason:'意见录收班'});
+  await appendFile(captureFile,moreCapture);
+  await appendFile(opinionFile,moreOpinion);
+  const verified = cli(['verify',captureFile,sources,packet,'--opinions',opinionFile,'--chunk','5']);
+  assert.equal(verified.verified,true);
+  assert.equal(cli(['verify',captureFile,sources,packet],1).code,'packet-opinion');
 });

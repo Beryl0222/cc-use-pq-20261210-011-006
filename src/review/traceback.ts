@@ -3,6 +3,7 @@ import type { ClaimIssue, IssueCode } from '../evidence/assessment.js';
 import type { SelectedEvidence } from '../evidence/catalog.js';
 import type { Decision, InputSpan } from '../reply/draft.js';
 import type { JournalReport } from './journal.js';
+import { type Reconciliation, effectiveReview, opinionsFor, type ReconciledOpinion } from './reconcile.js';
 
 export interface AnswerRange {
   start: number;
@@ -36,6 +37,7 @@ export interface ClaimOrigin {
   issues: ClaimIssue[];
   currentReview: Decision | null;
   previousReviews: Decision[];
+  opinions: ReconciledOpinion[];
 }
 
 export class AnswerOrigins {
@@ -83,7 +85,12 @@ export class AnswerOrigins {
   }
 }
 
-export function locateClaim(report: JournalReport, revision: number, ordinal: number): ClaimOrigin {
+export function locateClaim(
+  report: JournalReport,
+  revision: number,
+  ordinal: number,
+  opinions: Reconciliation | null = null,
+): ClaimOrigin {
   const draft = report.drafts.find(candidate => candidate.revision === revision);
   if (!report.case || !draft) fail('origin-draft','no such draft in this capture');
   const selected = draft.claims[ordinal - 1];
@@ -91,7 +98,7 @@ export function locateClaim(report: JournalReport, revision: number, ordinal: nu
   const origins = new AnswerOrigins(draft.fragments);
   const claim = selected.claim;
   const answer = {start:claim.start,end:claim.end};
-  const currentReview = draft.activeReviews.find(decision => decision.ordinal === ordinal) ?? null;
+  const currentReview = effectiveReview(draft,ordinal,opinions);
   return {
     caseKey:report.case.caseKey,revision,ordinal,topic:claim.topic,statement:claim.text,
     digest:claim.digest,answer,wire:origins.trace(answer),
@@ -101,5 +108,6 @@ export function locateClaim(report: JournalReport, revision: number, ordinal: nu
     }),
     issues:selected.issues,currentReview,
     previousReviews:draft.reviewHistory.filter(decision => decision.ordinal === ordinal && decision.seq !== currentReview?.seq),
+    opinions:opinionsFor(opinions,revision,ordinal),
   };
 }

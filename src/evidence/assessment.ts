@@ -1,5 +1,6 @@
 import type { Topic } from '../capture/events.js';
 import type { Citation, Clause } from '../reply/markup.js';
+import { canonical, sha256 } from '../common/value.js';
 import { type CaseScope, EvidenceCatalog, type SelectedEvidence, type SourceIssue } from './catalog.js';
 
 export type IssueCode = SourceIssue | 'undeclared-topic' | 'duplicate-reference' | 'undeclared-question-evidence' | 'missing-basis';
@@ -24,6 +25,42 @@ export interface AssessedClaim {
 
 function report(code: IssueCode, marker?: Citation): ClaimIssue {
   return {code,markerStart:marker?.markerStart ?? null};
+}
+
+export interface BasisEntry {
+  source: string;
+  edition: number;
+  from: number;
+  until: number;
+  digest: string | null;
+  issue: IssueCode | null;
+}
+
+export interface ClaimBasis {
+  topic: string;
+  text: string;
+  digest: string;
+  basis: Topic['basis'] | null;
+  references: BasisEntry[];
+  issues: string[];
+}
+
+export function claimBasis(claim: AssessedClaim): ClaimBasis {
+  return {
+    topic: claim.claim.topic,
+    text: claim.claim.text,
+    digest: claim.claim.digest,
+    basis: claim.basis,
+    references: claim.references.map(({marker,evidence,issue}) => ({
+      source: marker.source, edition: marker.edition, from: marker.from, until: marker.until,
+      digest: evidence?.digest ?? null, issue,
+    })),
+    issues: claim.issues.map(issue => issue.code),
+  };
+}
+
+export function basisDigest(claim: AssessedClaim): string {
+  return sha256(canonical(claimBasis(claim)));
 }
 
 function refKey(marker: Citation): string {

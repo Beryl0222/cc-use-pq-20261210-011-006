@@ -3,6 +3,7 @@ import type { AssessedClaim } from '../evidence/assessment.js';
 import type { Decision, DraftView } from '../reply/draft.js';
 import { assessReadiness, type Readiness } from './handoff.js';
 import type { JournalReport } from './journal.js';
+import { type Reconciliation, effectiveReviews } from './reconcile.js';
 
 interface ClaimVersion {
   ordinal: number;
@@ -48,8 +49,13 @@ function issueKey(claim: AssessedClaim): string[] {
   return claim.issues.map(issue => issue.code).sort();
 }
 
-function indexDraft(index: Map<string,TopicEntry>, draft: DraftView, side: 'before'|'after'): void {
-  const reviews = new Map(draft.activeReviews.map(review => [review.ordinal,review.verdict]));
+function indexDraft(
+  index: Map<string,TopicEntry>,
+  draft: DraftView,
+  side: 'before'|'after',
+  opinions: Reconciliation | null,
+): void {
+  const reviews = new Map(effectiveReviews(draft,opinions).map(review => [review.ordinal,review.verdict]));
   for (const claim of draft.claims) {
     const {topic,text,ordinal,digest} = claim.claim;
     const match = canonical([topic,text]);
@@ -80,7 +86,12 @@ function classify(group: TopicEntry): ComparisonEntry {
   };
 }
 
-export function compareDrafts(report: JournalReport, earlier: number, later: number): DraftComparison {
+export function compareDrafts(
+  report: JournalReport,
+  earlier: number,
+  later: number,
+  opinions: Reconciliation | null = null,
+): DraftComparison {
   if (earlier >= later) fail('compare-order','compare requires two increasing revisions');
   const before = report.drafts.find(draft => draft.revision === earlier);
   const after = report.drafts.find(draft => draft.revision === later);
@@ -88,12 +99,12 @@ export function compareDrafts(report: JournalReport, earlier: number, later: num
     fail('compare-state','both revisions must be sealed drafts of this case');
   }
   const index = new Map<string,TopicEntry>();
-  indexDraft(index,before,'before');
-  indexDraft(index,after,'after');
+  indexDraft(index,before,'before',opinions);
+  indexDraft(index,after,'after',opinions);
   return {
     caseKey:report.case.caseKey,
-    before:{revision:earlier,readiness:assessReadiness(report.case,before)},
-    after:{revision:later,readiness:assessReadiness(report.case,after)},
+    before:{revision:earlier,readiness:assessReadiness(report.case,before,opinions)},
+    after:{revision:later,readiness:assessReadiness(report.case,after,opinions)},
     claims:[...index.values()].map(classify),
   };
 }

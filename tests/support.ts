@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { encodeFrame } from '../src/capture/frame.js';
+import { encodeFrame, encodeOpinionFrame } from '../src/capture/frame.js';
 import { FormatError } from '../src/common/value.js';
+import { basisDigest } from '../src/evidence/assessment.js';
 import { EvidenceCatalog } from '../src/evidence/catalog.js';
 import { JournalReader } from '../src/review/journal.js';
+import { OpinionReader } from '../src/review/opinions.js';
 import type { JournalEvent, Topic } from '../src/capture/events.js';
+import type { OpinionEvent } from '../src/capture/opinion.js';
 
 type WithoutSeq<T> = T extends unknown ? Omit<T,'seq'> : never;
 export type RecordInput = WithoutSeq<JournalEvent>;
@@ -73,6 +76,39 @@ export function fullReview(log: readonly RecordInput[], revision = 1, verdict: '
 export function hasCode(code: string, offset?: number): (error: unknown) => boolean {
   return error => error instanceof FormatError && error.code === code &&
     (offset === undefined || error.at === offset);
+}
+
+type OpinionInput =
+  | Omit<Extract<OpinionEvent,{type:'open'}>, 'seq'>
+  | Omit<Extract<OpinionEvent,{type:'review'}>, 'seq'>
+  | Omit<Extract<OpinionEvent,{type:'close'}>, 'seq'>;
+
+export function opinionBody(body = validText, revision = 1): OpinionInput[] {
+  const report = inspect(capture(numbered([openEvent(),...draft(body,revision)])));
+  const selected = report.drafts[revision-1]!;
+  return selected.claims.map(({claim}) => ({
+    type:'review' as const,revision,clause:claim.ordinal,claimDigest:claim.digest,
+    basisDigest:basisDigest(selected.claims[claim.ordinal-1]!),
+    reviewer:'reader',verdict:'accept' as const,note:'已核对原材料',
+  }));
+}
+
+export function opinionOpen(asOf = '2026-07-01', caseKey = 'sample'): OpinionInput {
+  return {type:'open',caseKey,asOf};
+}
+
+export function numberedOpinions(records: readonly OpinionInput[], after = 0): OpinionEvent[] {
+  return records.map((data,index) => ({...data,seq:index+after+1}));
+}
+
+export function opinionCapture(events: readonly OpinionEvent[]): Buffer {
+  return Buffer.concat(events.map(encodeOpinionFrame));
+}
+
+export function inspectOpinions(bytes: Buffer, width = bytes.length || 1, partial = false) {
+  const read = new OpinionReader();
+  for (let at = 0; at < bytes.length; at += width) read.append(bytes.subarray(at,at+width));
+  return read.finish(partial);
 }
 
 export function cli(args: string[], expected = 0) {

@@ -3,11 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { link, open, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { eventOf } from '../capture/events.js';
+import { encodeOpinionFrame } from '../capture/frame.js';
+import { opinionEventOf } from '../capture/opinion.js';
 import { CAPTURE_LIMIT, encodeFrame } from '../capture/frame.js';
 import { parseJson } from '../common/json.js';
 import { fail, FormatError, integer, utf8 } from '../common/value.js';
 import { EvidenceCatalog, PACK_BYTE_LIMIT } from '../evidence/catalog.js';
 import { JournalReader, type JournalReport } from '../review/journal.js';
+import { OpinionReader, type OpinionReport } from '../review/opinions.js';
 
 export const PACKET_BYTE_LIMIT = 24 * 1024 * 1024;
 const CHUNK_LIMIT = 64 * 1024;
@@ -89,6 +92,20 @@ export async function readJournal(path: string, catalog: EvidenceCatalog, option
   });
 }
 
+export async function readOpinions(path: string, options: ReadOptions): Promise<OpinionReport> {
+  const width = integer(options.chunkSize,1,CHUNK_LIMIT,'read chunk size');
+  const scanner = new OpinionReader();
+  return fromRegular(path,CAPTURE_LIMIT,options.prefix,async (read,size) => {
+    let used = 0;
+    while (used < size) {
+      const chunk = await read(width);
+      scanner.append(chunk);
+      used += chunk.length;
+    }
+    return scanner.finish(options.allowPartial);
+  });
+}
+
 export async function atomicNewFile(path: string, content: Buffer | string): Promise<void> {
   const dir = dirname(path);
   const scratch = join(dir,'.' + basename(path) + '.' + randomUUID() + '.tmp');
@@ -132,6 +149,31 @@ export async function encodeEvents(input: string, output: string): Promise<{byte
     }
     bytes += frame.length;
     if (bytes > CAPTURE_LIMIT) fail('capture-size','encoded journal exceeds its byte limit');
+    frames.push(frame);
+  }
+  await atomicNewFile(output,Buffer.concat(frames,bytes));
+  return {bytes,frames:frames.length};
+}
+
+export async function encodeOpinions(input: string, output: string): Promise<{bytes:number; frames:number}> {
+  const inputText = await readText(input,CAPTURE_LIMIT);
+  const rows = inputText.split('\n');
+  if (rows.at(-1) === '') rows.pop();
+  if (!rows.length) fail('event-empty','the opinion file is empty');
+  const frames: Buffer[] = [];
+  let bytes = 0;
+  for (let index = 0; index < rows.length; index++) {
+    let frame: Buffer;
+    try {
+      frame = encodeOpinionFrame(opinionEventOf(parseJson(rows[index]!)));
+    } catch (error) {
+      if (error instanceof FormatError) {
+        throw new FormatError(error.code,'opinion file line ' + (index + 1) + ': ' + error.message);
+      }
+      throw error;
+    }
+    bytes += frame.length;
+    if (bytes > CAPTURE_LIMIT) fail('capture-size','encoded opinion record exceeds its byte limit');
     frames.push(frame);
   }
   await atomicNewFile(output,Buffer.concat(frames,bytes));

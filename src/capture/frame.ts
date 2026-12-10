@@ -2,9 +2,16 @@ import { canonical, fail, FormatError, utf8 } from '../common/value.js';
 import { parseJson } from '../common/json.js';
 
 const MAGIC = Buffer.from('RVW1');
+const OPINION_MAGIC_BYTES = Buffer.from('RVW2');
+export const OPINION_MAGIC: Uint8Array = OPINION_MAGIC_BYTES;
 const HEADER_BYTES = 12;
 export const PAYLOAD_LIMIT = 16384;
 export const CAPTURE_LIMIT = 8 * 1024 * 1024;
+
+function marker(magic: Uint8Array): Buffer {
+  if (magic.length !== MAGIC.length) fail('frame-magic', 'frame marker must be four bytes');
+  return Buffer.from(magic);
+}
 
 const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
   let remainder = index;
@@ -20,18 +27,30 @@ export function crc32(buffer: Uint8Array): number {
   return (remainder ^ 0xffffffff) >>> 0;
 }
 
-export function encodeFrame(value: unknown): Buffer {
-  return wrapPayload(Buffer.from(canonical(value)));
-}
-
-export function wrapPayload(payload: Buffer): Buffer {
+function wrapWith(payload: Buffer, magic: Buffer): Buffer {
   if (payload.length === 0 || payload.length > PAYLOAD_LIMIT) fail('frame-size', 'frame payload is outside its size limit');
   const out = Buffer.allocUnsafe(HEADER_BYTES + payload.length);
-  MAGIC.copy(out);
+  magic.copy(out);
   out.writeUInt32BE(payload.length, 4);
   out.writeUInt32BE(crc32(payload), 8);
   payload.copy(out, HEADER_BYTES);
   return out;
+}
+
+export function encodeFrame(value: unknown): Buffer {
+  return wrapWith(Buffer.from(canonical(value)), MAGIC);
+}
+
+export function wrapPayload(payload: Buffer): Buffer {
+  return wrapWith(payload, MAGIC);
+}
+
+export function encodeOpinionFrame(value: unknown): Buffer {
+  return wrapWith(Buffer.from(canonical(value)), OPINION_MAGIC_BYTES);
+}
+
+export function wrapOpinionPayload(payload: Buffer): Buffer {
+  return wrapWith(payload, OPINION_MAGIC_BYTES);
 }
 
 export interface Frame {
@@ -49,6 +68,7 @@ export interface FramingProgress {
 }
 
 export class FrameReader {
+  private readonly magic: Buffer;
   private readonly header = Buffer.alloc(HEADER_BYTES);
   private headerUsed = 0;
   private payload: Buffer | null = null;
@@ -57,7 +77,12 @@ export class FrameReader {
   private closed = false;
   private failed = false;
 
-  constructor(private readonly onFrame: (frame: Frame) => void) {}
+  constructor(
+    private readonly onFrame: (frame: Frame) => void,
+    magic: Uint8Array = MAGIC,
+  ) {
+    this.magic = marker(magic);
+  }
 
   push(chunk: Buffer): void {
     this.requireOpen();
@@ -107,8 +132,8 @@ export class FrameReader {
   }
 
   private checkMagic(): void {
-    for (let idx = 0; idx < Math.min(MAGIC.length, this.headerUsed); idx++) {
-      if (this.header[idx] !== MAGIC[idx]) fail('frame-magic', 'invalid frame marker', this.nextOffset + idx);
+    for (let idx = 0; idx < Math.min(this.magic.length, this.headerUsed); idx++) {
+      if (this.header[idx] !== this.magic[idx]) fail('frame-magic', 'invalid frame marker', this.nextOffset + idx);
     }
   }
 

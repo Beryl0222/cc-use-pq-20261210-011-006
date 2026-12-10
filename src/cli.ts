@@ -1,26 +1,32 @@
 import { fail, FormatError, integer } from './common/value.js';
-import { atomicNewFile, encodeEvents, PACKET_BYTE_LIMIT, readCatalog, readJournal, readJson } from './io/files.js';
+import {
+  atomicNewFile, encodeEvents, encodeOpinions, PACKET_BYTE_LIMIT, readCatalog, readJournal, readJson, readOpinions,
+} from './io/files.js';
 import { assessReadiness, makePacket, selectPacket, verifyPacket } from './review/handoff.js';
 
 import { compareDrafts } from './review/compare.js';
+import { type Reconciliation, reconcileOpinions } from './review/reconcile.js';
 import { locateClaim } from './review/traceback.js';
 
 const USAGE = [
   'Usage:',
   '  reply-review encode EVENTS.jsonl CAPTURE.rvw',
-  '  reply-review inspect CAPTURE.rvw SOURCES.json [--chunk BYTES]',
-  '  reply-review locate CAPTURE.rvw SOURCES.json --revision N --clause N [--chunk BYTES]',
-  '  reply-review compare CAPTURE.rvw SOURCES.json --before N --after N [--chunk BYTES]',
-  '  reply-review issue CAPTURE.rvw SOURCES.json PACKET.json [--revision N] [--chunk BYTES]',
-  '  reply-review verify CAPTURE.rvw SOURCES.json PACKET.json [--chunk BYTES]',
+  '  reply-review encode-opinions EVENTS.jsonl OPINIONS.rvw',
+  '  reply-review inspect CAPTURE.rvw SOURCES.json [--opinions OPINIONS.rvw] [--chunk BYTES]',
+  '  reply-review locate CAPTURE.rvw SOURCES.json --revision N --clause N [--opinions OPINIONS.rvw] [--chunk BYTES]',
+  '  reply-review compare CAPTURE.rvw SOURCES.json --before N --after N [--opinions OPINIONS.rvw] [--chunk BYTES]',
+  '  reply-review issue CAPTURE.rvw SOURCES.json PACKET.json [--revision N] [--opinions OPINIONS.rvw] [--chunk BYTES]',
+  '  reply-review verify CAPTURE.rvw SOURCES.json PACKET.json [--opinions OPINIONS.rvw] [--chunk BYTES]',
+  '  reply-review reconcile CAPTURE.rvw SOURCES.json OPINIONS.rvw [--chunk BYTES]',
 ].join('\n');
 
-type Command = 'inspect' | 'issue' | 'verify' | 'locate' | 'compare';
+type Command = 'inspect' | 'issue' | 'verify' | 'locate' | 'compare' | 'reconcile';
 
 interface Options {
   capture: string;
   sources: string;
   packet?: string;
+  opinions?: string;
   chunk: number;
   revision?: number;
   clause?: number;
@@ -42,7 +48,7 @@ function paths(values: readonly string[], count: number): string[] {
 }
 
 function options(command: Command, args: readonly string[]): Options {
-  const count = command === 'inspect' || command === 'locate' || command === 'compare' ? 2 : 3;
+  const count = command === 'issue' || command === 'verify' || command === 'reconcile' ? 3 : 2;
   const [capture,sources,packet] = paths(args,count);
   const result: Options = {capture:capture!,sources:sources!,packet,chunk:4096};
   const seen = new Set<string>();
@@ -59,6 +65,10 @@ function options(command: Command, args: readonly string[]): Options {
     } else if ((flag === '--before' || flag === '--after') && command === 'compare') {
       const key = flag === '--before' ? 'before' : 'after';
       result[key] = optionInteger(args[index+1],64,flag);
+    } else if (flag === '--opinions' && command !== 'reconcile') {
+      const value = args[index+1];
+      if (!value || value.startsWith('--')) fail('usage','--opinions needs a path');
+      result.opinions = value;
     } else {
       fail('usage','unexpected option ' + flag);
     }
@@ -76,6 +86,16 @@ function json(value: unknown): void {
   process.stdout.write(JSON.stringify(value,null,2) + '\n');
 }
 
+async function loadOpinions(
+  path: string,
+  chunk: number,
+  report: Parameters<typeof reconcileOpinions>[0],
+  allowPartial = false,
+): Promise<Reconciliation> {
+  const opinions = await readOpinions(path,{chunkSize:chunk,allowPartial});
+  return reconcileOpinions(report,opinions);
+}
+
 async function run(args: string[]): Promise<void> {
   const [command,...rest] = args;
   if (command === '--help' && !rest.length) {
@@ -88,36 +108,66 @@ async function run(args: string[]): Promise<void> {
     json(await encodeEvents(input!,output!));
     return;
   }
-  if (command !== 'inspect' && command !== 'issue' && command !== 'verify' && command !== 'locate' && command !== 'compare') fail('usage','unknown command');
+  if (command === 'encode-opinions') {
+    const [input,output] = paths(rest,2);
+    if (rest.length !== 2) fail('usage','encode-opinions expects only the events file and output path');
+    json(await encodeOpinions(input!,output!));
+    return;
+  }
+  if (command !== 'inspect' && command !== 'issue' && command !== 'verify' &&
+      command !== 'locate' && command !== 'compare' && command !== 'reconcile') {
+    fail('usage','unknown command');
+  }
   const input = options(command,rest);
   const catalog = await readCatalog(input.sources);
+
   if (command === 'verify') {
     const packet = await readJson(input.packet!,PACKET_BYTE_LIMIT);
     const selected = selectPacket(packet);
     if (selected.sourcePackSha256 !== catalog.digest) fail('packet-catalog','wrong source pack for this packet');
     const report = await readJournal(input.capture,catalog,{chunkSize:input.chunk,prefix:selected.bytes});
-    const verified = verifyPacket(report,catalog.digest,packet);
+    if (selected.opinion && !input.opinions) fail('packet-opinion','this packet pins an opinion record; supply --opinions');
+    let opinions: Reconciliation | null = null;
+    if (selected.opinion) {
+      const record = await readOpinions(input.opinions!,{chunkSize:input.chunk,prefix:selected.opinion.bytes});
+      if (record.record.bytes !== selected.opinion.bytes || record.record.sha256 !== selected.opinion.sha256) {
+        fail('packet-opinion','the opinion prefix differs from the issued input');
+      }
+      opinions = reconcileOpinions(report,record);
+    } else if (input.opinions) {
+      fail('packet-opinion','this packet was issued without an opinion record');
+    }
+    const verified = verifyPacket(report,catalog.digest,packet,opinions);
     json({verified:true,revision:verified.revision,packetSha256:verified.packetSha256});
     return;
   }
+
   const report = await readJournal(input.capture,catalog,{
     chunkSize:input.chunk,allowPartial:command === 'inspect' || command === 'locate' || command === 'compare',
   });
+  if (command === 'reconcile') {
+    const reconciliation = await loadOpinions(input.packet!,input.chunk,report,true);
+    json({...reconciliation,sourcePackSha256:catalog.digest});
+    return;
+  }
+  const opinions = input.opinions ? await loadOpinions(
+    input.opinions,input.chunk,report,command !== 'issue') : null;
   if (command === 'inspect') {
-    json({...report,sourcePackSha256:catalog.digest,drafts:report.drafts.map(draft => ({
-      ...draft,readiness:assessReadiness(report.case,draft),
-    }))});
+    const drafts = report.drafts.map(draft => ({
+      ...draft,readiness:assessReadiness(report.case,draft,opinions),
+    }));
+    json({...report,sourcePackSha256:catalog.digest,drafts,...(opinions ? {opinions} : {})});
     return;
   }
   if (command === 'locate') {
-    json(locateClaim(report,input.revision!,input.clause!));
+    json(locateClaim(report,input.revision!,input.clause!,opinions));
     return;
   }
   if (command === 'compare') {
-    json(compareDrafts(report,input.before!,input.after!));
+    json(compareDrafts(report,input.before!,input.after!,opinions));
     return;
   }
-  const packet = makePacket(report,catalog.digest,input.revision);
+  const packet = makePacket(report,catalog.digest,{revision:input.revision,opinions});
   const payload = JSON.stringify(packet,null,2) + '\n';
   if (Buffer.byteLength(payload) > PACKET_BYTE_LIMIT) fail('packet-size','review packet exceeds its size limit');
   await atomicNewFile(input.packet!,payload);

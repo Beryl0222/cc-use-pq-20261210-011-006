@@ -1,0 +1,4 @@
+{"type":"open","caseKey":"sample","asOf":"2026-07-01","seq":1}
+{"type":"review","revision":1,"clause":1,"claimDigest":"2edde4eaa6708650d380e6f07d6d76e7cf0ed1ec78fb7bb58dca9feeb2091a5c","basisDigest":"29d1072f1a5c4acbc0fafeef4eb13ab29cdca904e93d0ce8781ed104ca956ce7","reviewer":"reader","verdict":"accept","note":"已核对原材料","seq":2}
+{"type":"review","revision":1,"clause":2,"claimDigest":"3529bd3312dff181e0b866c2bdc63b3fa766839a26d1d44a532a5ec3aa071d2b","basisDigest":"7752218064d92e6df72e39047cad92785a884dd0713662292df4b1debc50f15f","reviewer":"reader","verdict":"accept","note":"已核对原材料","seq":3}
+{"type":"review","revision":1,"clause":3,"claimDigest":"9f7428f70f0958b6f91bee0201a5e3bbc24ab11849d1784f2f08102e7fa2c795","basisDigest":"88d38dbbaddf039defc33a50bdb8f43fd2c825a5caf401692caa3e738479f6df","reviewer":"reader","verdict":"accept","note":"已核对原材料","seq":4}
